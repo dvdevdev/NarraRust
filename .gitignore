@@ -1,0 +1,16 @@
+/target/
+/NarraRust.exe
+/ffmpeg.exe
+/dist/
+/ffmpeg-extracted/
+/ffmpeg-source-extracted/
+/ffmpeg-*.zip
+/FFmpeg-9.1-Source.zip
+/checksums.sha256
+/NarraRust-Windows-x64.zip*
+*.wav
+*.wav.part
+*.raw-backup.wav
+*.denoised.tmp.wav
+.DS_Store
+Thumbs.db

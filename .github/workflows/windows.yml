@@ -1,0 +1,102 @@
+name: Windows package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build application
+        shell: pwsh
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: Download and verify FFmpeg LGPL build
+        shell: pwsh
+        run: |
+          $archive = "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip"
+          $baseUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest"
+          Invoke-WebRequest "$baseUrl/$archive" -OutFile $archive
+          Invoke-WebRequest "$baseUrl/checksums.sha256" -OutFile checksums.sha256
+
+          $checksumLine = Get-Content checksums.sha256 | Where-Object { $_ -match [regex]::Escape($archive) } | Select-Object -First 1
+          if (-not $checksumLine) { throw "No SHA-256 entry found for $archive" }
+          $expected = [regex]::Match($checksumLine, '[A-Fa-f0-9]{64}').Value.ToLowerInvariant()
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $expected -or $actual -ne $expected) { throw "FFmpeg SHA-256 verification failed" }
+
+          Expand-Archive $archive -DestinationPath ffmpeg-extracted
+          $ffmpeg = Get-ChildItem ffmpeg-extracted -Filter ffmpeg.exe -File -Recurse | Select-Object -First 1
+          if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the upstream archive" }
+          $encoders = (& $ffmpeg.FullName -hide_banner -encoders 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $encoders -notmatch 'libmp3lame' -or $encoders -notmatch '\baac\b') {
+            throw "The selected FFmpeg build does not provide the required MP3 and AAC encoders"
+          }
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/narrarust.exe dist/NarraRust.exe
+          Copy-Item (Join-Path $ffmpeg.Directory.FullName '*') dist -Recurse -Force
+          & $ffmpeg.FullName -hide_banner -buildconf 2>&1 | Set-Content dist/FFmpeg-Build-Configuration.txt -Encoding utf8
+
+          $sourceUrl = "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.zip"
+          Invoke-WebRequest $sourceUrl -OutFile FFmpeg-9.1-Source.zip
+          Expand-Archive FFmpeg-9.1-Source.zip -DestinationPath ffmpeg-source-extracted
+          $license = Get-ChildItem ffmpeg-source-extracted -Filter COPYING.LGPLv2.1 -File -Recurse | Select-Object -First 1
+          if (-not $license) { throw "FFmpeg LGPL license text is missing from the source archive" }
+          Copy-Item $license.FullName dist/FFmpeg-LGPLv2.1.txt
+          Copy-Item THIRD_PARTY_NOTICES.md dist/TERCEIROS.txt
+
+          @"
+          NarraRust 1.0.0 — Windows x64
+
+          Extraia todos os arquivos desta pasta e abra NarraRust.exe.
+          Mantenha ffmpeg.exe e as DLLs ao lado de NarraRust.exe para habilitar exportação MP3/AAC.
+          WAV não precisa de FFmpeg.
+
+          O FFmpeg incluído é a build LGPL shared 9.1 do projeto FFmpeg-Builds.
+          O código-fonte correspondente está no arquivo FFmpeg-9.1-Source.zip
+          publicado junto com este pacote na mesma página de Releases.
+          Leia TERCEIROS.txt e FFmpeg-LGPLv2.1.txt para avisos e licença.
+          "@ | Set-Content dist/LEIA-ME.txt -Encoding utf8
+
+          Compress-Archive -Path dist/* -DestinationPath NarraRust-Windows-x64.zip -CompressionLevel Optimal
+          (Get-FileHash NarraRust-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant() + "  NarraRust-Windows-x64.zip" | Set-Content NarraRust-Windows-x64.zip.sha256 -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NarraRust-Windows-x64
+          path: |
+            NarraRust-Windows-x64.zip
+            NarraRust-Windows-x64.zip.sha256
+            FFmpeg-9.1-Source.zip
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NarraRust-Windows-x64
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: NarraRust ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
